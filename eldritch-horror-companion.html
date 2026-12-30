@@ -134,7 +134,7 @@
   .muted{color:var(--dim);font-size:13px}
   .tiny{font-size:11.5px;color:var(--dim);line-height:1.5}
 
-  select,input[type=text],textarea{
+  select,input[type=text],input[type=password],textarea{
     background:var(--panel2);border:1px solid var(--line);color:var(--ink);
     border-radius:9px;padding:10px;font-size:15px;width:100%;font-family:inherit;
   }
@@ -1490,7 +1490,7 @@
     border-radius:10px;padding:9px 6px;font-size:12.5px;cursor:pointer;font-family:inherit;
   }
   .seg.on{background:var(--gold);border-color:var(--gold);color:var(--onGold);font-weight:700}
-  .dConn{display:flex;gap:7px;align-items:center}
+  .dConn{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
   .dConn input{
     background:var(--panel2);border:1px solid var(--line);color:var(--ink);
     border-radius:999px;padding:6px 12px;font-size:13px;width:190px;font-family:inherit;
@@ -3608,9 +3608,16 @@
           <button class="btn" id="syncNew" title="Neuen Code würfeln">↻</button>
         </div>
         <select id="syncBroker" style="margin-top:8px"></select>
-        <input type="text" id="syncBrokerUrl" style="margin-top:8px" placeholder="wss://broker:port/pfad">
+        <input type="text" id="syncBrokerUrl" style="margin-top:8px" placeholder="wss://broker:port/pfad" autocapitalize="none" spellcheck="false">
+        <div id="syncZugang" class="hidden" style="margin-top:8px">
+          <div style="display:flex;gap:8px">
+            <input type="text" id="syncUser" placeholder="Benutzer" autocomplete="off" autocapitalize="none" spellcheck="false" style="flex:1;min-width:0">
+            <input type="password" id="syncPass" placeholder="Passwort" autocomplete="off" style="flex:1;min-width:0">
+          </div>
+          <div class="tiny" style="margin-top:6px">Nur nötig, wenn dein Broker eine Anmeldung verlangt. Beides bleibt auf diesem Gerät und geht nur an diesen einen Broker. Auf dem Anzeigegerät ebenso eintragen.</div>
+        </div>
         <div class="tiny" style="margin-top:8px">Der Tischcode ist das gemeinsame Geheimnis: Auf dem Anzeigegerät denselben Code eintragen. Die drei voreingestellten Broker stehen im Internet — dann müssen die Geräte nicht einmal im selben WLAN sein, aber wer den Code kennt, kann mitlesen.<br><br>
-        <b>Broker im eigenen Netz?</b> Das beiliegende Startskript bringt selbst einen mit: trag <i>ws://192.168.1.42:8000/mqtt</i> ein — die genaue Adresse nennt es beim Start. Ein vorhandener Mosquitto auf einem Raspberry Pi, im NAS oder in Home Assistant geht genauso, etwa <i>ws://192.168.1.5:9001/</i>. Dann bleibt alles im LAN.</div>
+        <b>Broker im eigenen Netz?</b> Das beiliegende Startskript bringt selbst einen mit: trag <i>ws://192.168.1.42:8000/mqtt</i> ein — die genaue Adresse nennt es beim Start. Ein vorhandener Mosquitto auf einem Raspberry Pi, im NAS oder in Home Assistant geht genauso, etwa <i>ws://192.168.1.5:9001/</i>. Dann bleibt alles im LAN. Kommt diese Seite selbst über https, muss die Adresse mit <i>wss://</i> beginnen — <i>ws://</i> sperrt der Browser dort.</div>
       </div>
 
       <div id="syncLocal" class="hidden" style="margin-top:11px">
@@ -4058,7 +4065,9 @@
     <span class="zImpressum" id="dImpressum">Eldritch Horror &middot; Begleiter</span>
     <div class="dConn" id="dConn">
       <input type="text" id="dCode" placeholder="Tischcode oder http://…" maxlength="60">
-      <input type="text" id="dBroker" placeholder="Broker (nur bei MQTT)" maxlength="90" style="width:230px">
+      <input type="text" id="dBroker" placeholder="Broker (leer: HiveMQ)" maxlength="200" autocapitalize="none" spellcheck="false" style="width:230px">
+      <input type="text" id="dUser" class="hidden" placeholder="Benutzer" autocomplete="off" autocapitalize="none" spellcheck="false" style="width:120px">
+      <input type="password" id="dPass" class="hidden" placeholder="Passwort" autocomplete="off" style="width:120px">
       <button class="tClose" id="dJoin">Verbinden</button>
     </div>
     <div style="display:flex;gap:8px;align-items:center">
@@ -6259,12 +6268,21 @@ function Mqtt(url, handlers){
   function send(bytes){ try { if (sock && sock.readyState === 1) sock.send(bytes); } catch(e){} }
 
   function open(){
-    try { sock = new WebSocket(url, "mqtt"); } catch(e){ H.onClose && H.onClose("Adresse ungültig"); return; }
+    try { sock = new WebSocket(url, "mqtt"); } catch(e){
+      H.onClose && H.onClose(location.protocol === "https:" && /^ws:/i.test(url)
+        ? "Von dieser Seite aus geht nur wss://" : "Adresse ungültig");
+      return;
+    }
     sock.binaryType = "arraybuffer";
     sock.onopen = () => {
       const id = "eh-" + (H.tag || "x") + "-" + Math.random().toString(36).slice(2, 9);
       // CONNECT: Protokoll MQTT, Level 4, Clean Session, Keepalive 60 s
-      const body = str("MQTT").concat([4, 0x02, 0, 60], str(id));
+      // dazu auf Wunsch Benutzer (0x80) und Passwort (0x40); ein Passwort
+      // ohne Benutzer erlaubt MQTT 3.1.1 nicht
+      const user = H.user || "", pass = user ? (H.pass || "") : "";
+      const flags = 0x02 | (user ? 0x80 : 0) | (pass ? 0x40 : 0);
+      const body = str("MQTT").concat([4, flags, 0, 60], str(id),
+                                      user ? str(user) : [], pass ? str(pass) : []);
       send(pkt(1, 0, body));
       clearInterval(ping);
       ping = setInterval(() => send(new Uint8Array([0xC0, 0x00])), 30000);
@@ -6295,7 +6313,13 @@ function Mqtt(url, handlers){
     if (type === 2){                            // CONNACK
       alive = body.length > 1 && body[1] === 0;
       if (alive) H.onOpen && H.onOpen();
-      else H.onClose && H.onClose("Broker hat abgelehnt");
+      else {
+        // Den Grund stehen lassen: Das Schließen danach soll ihn nicht überschreiben
+        const zugang = body[1] === 4 || body[1] === 5;
+        sock.onclose = null; clearInterval(ping);
+        try { sock.close(); } catch(e){}
+        H.onClose && H.onClose(zugang ? "Benutzer oder Passwort abgelehnt" : "Broker hat abgelehnt", zugang);
+      }
     } else if (type === 3){                     // PUBLISH (QoS 0)
       const tl = (body[0] << 8) | body[1];
       const topic = TD.decode(body.subarray(2, 2 + tl));
@@ -6317,7 +6341,7 @@ function Mqtt(url, handlers){
 }
 
 /* ─── Zustand des Abgleichs ─── */
-const st = { mode:"off", role:"host", code:"", broker:"", localUrl:"", status:"aus",
+const st = { mode:"off", role:"host", code:"", broker:"", user:"", pass:"", localUrl:"", status:"aus",
              client:null, timer:null, lastSent:"", lastSeen:0, image:"", lastImg:"" };
 let onState = null, onStatus = null, onAsset = null;
 
@@ -6341,8 +6365,10 @@ function stop(){
 function startMqtt(){
   setStatus("verbindet …");
   let me = null;
+  st.client = null;
   me = st.client = Mqtt(st.broker, {
     tag: st.role === "host" ? "bedienung" : "anzeige",
+    user: st.user, pass: st.pass,
     onOpen(){
       setStatus("verbunden");
       if (st.role === "host"){
@@ -6366,11 +6392,13 @@ function startMqtt(){
         API.publishAsset(st.image, true);
       }
     },
-    onClose(msg){
+    onClose(msg, zugang){
+      if (st.client !== me) return;             // Nachruf einer abgelösten Verbindung
       setStatus(msg || "getrennt");
-      if (st.mode === "mqtt" && st.client === me){   // nur der aktuelle Versuch darf neu wählen
+      if (st.mode === "mqtt"){
         clearTimeout(st.retry);
-        st.retry = setTimeout(() => { if (st.mode === "mqtt") startMqtt(); }, 4000);
+        st.retry = setTimeout(() => { if (st.mode === "mqtt") startMqtt(); },
+                              zugang ? 30000 : 4000);   // falsche Zugangsdaten: nicht im Sekundentakt anklopfen
       }
     }
   });
@@ -6444,6 +6472,7 @@ function startLocalPolling(base){
 
 const API = {
   presets: PRESETS,
+  isPreset(url){ return PRESETS.some(p => p[1] === url); },
   get mode(){ return st.mode; },
   get role(){ return st.role; },
   get code(){ return st.code; },
@@ -6464,6 +6493,10 @@ const API = {
     st.role   = cfg.role || "host";
     st.code   = (cfg.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     st.broker = cfg.broker || PRESETS[0][1];
+    // Zugangsdaten gehören zum eigenen Broker, nie zu einem öffentlichen
+    const eigen = !API.isPreset(st.broker);
+    st.user = eigen ? (cfg.user || "") : "";
+    st.pass = eigen ? (cfg.pass || "") : "";
     st.localUrl = (cfg.localUrl || "").trim();
     st.lastSeen = 0;
     if (st.mode === "mqtt"){
@@ -13291,6 +13324,38 @@ return API;
   }
   function saveSyncCfg(c){ try { localStorage.setItem(SKEY, JSON.stringify(c)); } catch(e){} }
 
+  /* Der eigene Broker samt Zugangsdaten liegt in einem eigenen Fach — getrennt
+     von Einstellung und Spielstand, damit er in keinem Export und in keinem
+     übertragenen Stand auftauchen kann. Die Daten gehören zu genau einem
+     Server: Für jede andere Adresse gibt brokerZugang() nichts heraus. */
+  const ZKEY = "eldritch-horror-broker-zugang";
+  function eigenerBroker(){
+    try { return JSON.parse(localStorage.getItem(ZKEY)) || {}; } catch(e){ return {}; }
+  }
+  function brokerHost(u){
+    try { const x = new URL(u); return x.protocol + "//" + x.host; } catch(e){ return u || ""; }
+  }
+  function brokerZugang(url){
+    const z = eigenerBroker();
+    return z.url && !SYNC.isPreset(url) && brokerHost(z.url) === brokerHost(url)
+      ? { user:z.user || "", pass:z.pass || "" } : { user:"", pass:"" };
+  }
+  function saveBrokerZugang(url, user, pass){
+    if (!url || SYNC.isPreset(url)) return;
+    try { localStorage.setItem(ZKEY, JSON.stringify({ url:url, user:user, pass:pass })); } catch(e){}
+  }
+  /* Adresse geändert: Felder nur zeigen, wenn sie gebraucht werden, und nie das
+     Passwort des einen Servers für einen anderen stehen lassen. */
+  function zugangFelder(url, u, p){
+    const z = eigenerBroker();
+    if (z.url && url && !SYNC.isPreset(url)){
+      if (brokerHost(z.url) !== brokerHost(url)){
+        if (u.value === (z.user || "") && p.value === (z.pass || "")){ u.value = ""; p.value = ""; }
+      } else if (!u.value && !p.value){ u.value = z.user || ""; p.value = z.pass || ""; }
+    }
+    return !!url && !SYNC.isPreset(url);
+  }
+
   (function initSyncUI(){
     const sel = $("#syncBroker");
     SYNC.presets.forEach(([n,u]) => {
@@ -13303,9 +13368,19 @@ return API;
     $("#syncCode").value = c.code || SYNC.newCode();
     $("#syncBrokerUrl").value = c.broker || SYNC.presets[0][1];
     $("#syncLocalUrl").value = c.localUrl || "";
-    sel.value = SYNC.presets.some(p => p[1] === $("#syncBrokerUrl").value) ? $("#syncBrokerUrl").value : "custom";
+    const zugangZeigen = () => {
+      const url = $("#syncBrokerUrl").value.trim();
+      zugangFelder(url, $("#syncUser"), $("#syncPass"));
+      sel.value = SYNC.isPreset(url) ? url : "custom";
+      $("#syncZugang").classList.toggle("hidden", sel.value !== "custom");
+    };
+    const z = brokerZugang($("#syncBrokerUrl").value);
+    $("#syncUser").value = z.user; $("#syncPass").value = z.pass;
+    zugangZeigen();
     $("#syncOrigin").textContent = SYNC.servedHere() ? location.origin : "aus einer Datei geöffnet";
 
+    // Der gewählte Reiter zählt, nicht SYNC.mode: der steht ohne Adresse auf „aus"
+    const mqttAn = () => !!$('#syncMode .seg.on[data-m="mqtt"]');
     function apply(mode){
       $$("#syncMode .seg").forEach(b => b.classList.toggle("on", b.dataset.m === mode));
       $("#syncMqtt").classList.toggle("hidden", mode !== "mqtt");
@@ -13313,8 +13388,13 @@ return API;
       const cfg = { mode:mode, code:$("#syncCode").value.trim().toUpperCase(),
                     broker:$("#syncBrokerUrl").value.trim(),
                     localUrl:$("#syncLocalUrl").value.trim(), role:"host" };
-      saveSyncCfg(cfg);
-      SYNC.configure(cfg);
+      saveSyncCfg(cfg);                         // ohne Benutzer und Passwort
+      const user = $("#syncUser").value.trim(), pass = $("#syncPass").value;
+      if (mode === "mqtt") saveBrokerZugang(cfg.broker, user, pass);
+      if (mode === "mqtt" && !cfg.broker){      // nicht still auf einen öffentlichen ausweichen
+        SYNC.stop(); $("#syncStatus").textContent = "Broker-Adresse fehlt"; return;
+      }
+      SYNC.configure(Object.assign({ user:user, pass:pass }, cfg));
       if (mode !== "off") setTimeout(() => pushDisplay(true), 700);
     }
     $$("#syncMode .seg").forEach(b => b.addEventListener("click", () => {
@@ -13326,14 +13406,19 @@ return API;
     $("#syncLocalUrl").addEventListener("change", () => { if (SYNC.mode === "local") apply("local"); });
     $("#syncNew").addEventListener("click", () => {
       $("#syncCode").value = SYNC.newCode();
-      if (SYNC.mode === "mqtt") apply("mqtt");
+      if (mqttAn()) apply("mqtt");
     });
-    $("#syncCode").addEventListener("change", () => { if (SYNC.mode === "mqtt") apply("mqtt"); });
+    $("#syncCode").addEventListener("change", () => { if (mqttAn()) apply("mqtt"); });
     sel.addEventListener("change", () => {
-      if (sel.value !== "custom") $("#syncBrokerUrl").value = sel.value;
-      if (SYNC.mode === "mqtt") apply("mqtt");
+      const url = $("#syncBrokerUrl");
+      if (sel.value !== "custom") url.value = sel.value;
+      else if (SYNC.isPreset(url.value.trim())) url.value = eigenerBroker().url || "";
+      zugangZeigen();
+      if (mqttAn()) apply("mqtt");
     });
-    $("#syncBrokerUrl").addEventListener("change", () => { if (SYNC.mode === "mqtt") apply("mqtt"); });
+    $("#syncBrokerUrl").addEventListener("change", () => { zugangZeigen(); if (mqttAn()) apply("mqtt"); });
+    ["#syncUser","#syncPass"].forEach(id =>
+      $(id).addEventListener("change", () => { if (mqttAn()) apply("mqtt"); }));
 
     /* Den gespeicherten Modus auch wirklich wiederherstellen. Ohne das stand
        der Abgleich nach jedem Neuladen wieder auf „aus" — am Spieltisch reicht
@@ -14909,11 +14994,21 @@ return API;
     $("#dCode").value = cfg.code || "";
     SYNC.on(
       d => { lastSeen = d.ts; renderDisplay(d); $("#dConn").classList.add("hidden"); },
-      s => { $("#syncStatus").textContent = s; if (s !== "verbunden") $("#dLink").textContent = "Netz: " + s; },
+      s => { $("#syncStatus").textContent = s; if (s !== "verbunden") $("#dLink").textContent = "Netz: " + s;
+             if (/abgelehnt/.test(s)) $("#dConn").classList.remove("hidden"); },   // hier hilft nur neu eintragen
       url => setDisplayImage(url)
     );
     // Eingabefeld nimmt beides: Tischcode für MQTT oder http://… für den eigenen Server
     $("#dBroker").value = cfg.broker || SYNC.presets[0][1];
+    const dz = brokerZugang($("#dBroker").value);
+    $("#dUser").value = dz.user; $("#dPass").value = dz.pass;
+    const dZugangZeigen = () => {
+      const zeigen = zugangFelder($("#dBroker").value.trim(), $("#dUser"), $("#dPass"));
+      $("#dUser").classList.toggle("hidden", !zeigen);
+      $("#dPass").classList.toggle("hidden", !zeigen);
+    };
+    dZugangZeigen();
+    $("#dBroker").addEventListener("input", dZugangZeigen);
     function join(){
       const now = syncCfg();                       // immer den frischen Stand lesen
       const v = $("#dCode").value.trim();
@@ -14923,13 +15018,18 @@ return API;
         SYNC.configure({ mode:"local", role:"display", localUrl:v });
       } else {
         const code = v.toUpperCase();
-        const broker = $("#dBroker").value.trim() || now.broker || SYNC.presets[0][1];
+        // Leer heißt öffentlicher Broker, wie es im Feld steht — so kommt man vom eigenen zurück
+        const broker = $("#dBroker").value.trim() || SYNC.presets[0][1];
+        $("#dBroker").value = broker; dZugangZeigen();
+        const user = $("#dUser").value.trim(), pass = $("#dPass").value;
+        saveBrokerZugang(broker, user, pass);
         saveSyncCfg(Object.assign({}, now, {mode:"mqtt", code:code, broker:broker, role:"display"}));
-        SYNC.configure({ mode:"mqtt", role:"display", code:code, broker:broker });
+        SYNC.configure({ mode:"mqtt", role:"display", code:code, broker:broker, user:user, pass:pass });
       }
     }
     $("#dJoin").addEventListener("click", join);
-    $("#dCode").addEventListener("keydown", e => { if (e.key === "Enter") join(); });
+    ["#dCode","#dBroker","#dUser","#dPass"].forEach(id =>
+      $(id).addEventListener("keydown", e => { if (e.key === "Enter") join(); }));
 
     if (cfg.mode === "mqtt" && cfg.code){                 // ausdrücklich eingestellt gewinnt
       $("#dCode").value = cfg.code; join();
